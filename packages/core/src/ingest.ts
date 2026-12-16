@@ -37,11 +37,23 @@ function stripBom(csvText: string): string {
 
 function parseRawCsvMatrix(csvText: string): readonly (readonly string[])[] {
   const cleaned = stripBom(csvText);
-  const parsed = Papa.parse<string[]>(cleaned, {
+  const options = {
     header: false,
     skipEmptyLines: "greedy",
     dynamicTyping: false,
-  });
+  } as const;
+  let parsed = Papa.parse<string[]>(cleaned, options);
+
+  // A short, ragged semicolon CSV can defeat detection and fall back to a
+  // comma, flattening every row to one cell. Only use a semicolon fallback
+  // when the header really has multiple fields under that delimiter.
+  if (parsed.errors.some((e) => e.code === "UndetectableDelimiter")
+      && parsed.data[0]?.some((cell) => cell.includes(";"))) {
+    const semicolon = Papa.parse<string[]>(cleaned, { ...options, delimiter: ";" });
+    if ((semicolon.data[0]?.length ?? 0) > 1) {
+      parsed = semicolon;
+    }
+  }
 
   const fatalErrors = parsed.errors.filter((e) => e.code !== "UndetectableDelimiter");
   if (fatalErrors.length > 0) {

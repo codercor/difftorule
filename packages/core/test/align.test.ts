@@ -91,6 +91,37 @@ describe("ingest & strict alignment adversarial suite", () => {
     expect(table.rows[0]?.cells["invoice_id"]).toBe("00904101");
   });
 
+  it("reads semicolon CSV with a BOM, decimal commas, and quoted semicolons", () => {
+    const table = parseCsvTable({
+      csvText: '\uFEFFsku;price;description\r\n00001;1,25;"Café; dark"\r\n00002;4,00;Tea\r\n',
+      cycleId: "c-semicolon",
+      epistemicTag: "illustrative",
+    });
+    expect(table.columns).toEqual(["sku", "price", "description"]);
+    expect(table.rows.map((row) => row.cells)).toEqual([
+      { sku: "00001", price: "1,25", description: "Café; dark" },
+      { sku: "00002", price: "4,00", description: "Tea" },
+    ]);
+  });
+
+  it("rejects a short semicolon CSV with a missing cell", () => {
+    expect(() => parseCsvTable({
+      csvText: "\uFEFFsku;description\r\n00001;Tea\r\n00002\r\n",
+      cycleId: "c-semicolon",
+      epistemicTag: "illustrative",
+    })).toThrow("CSV row 2 has 1 columns; expected 2");
+  });
+
+  it("preserves semicolons inside quoted single-column CSV cells", () => {
+    const table = parseCsvTable({
+      csvText: '\uFEFF"description;short"\r\n"Tea; hot"\r\n',
+      cycleId: "c-one-column",
+      epistemicTag: "illustrative",
+    });
+    expect(table.columns).toEqual(["description;short"]);
+    expect(table.rows[0]?.cells).toEqual({ "description;short": "Tea; hot" });
+  });
+
   it("5. handles CRLF, trailing greedy blank lines, quoted commas, escaped quotes, and embedded newlines", () => {
     const csv =
       'id,note,status\r\n"001","Line 1, ""quoted""\nLine 2",OK\r\n\r\n   \r\n"002",Plain,HOLD\r\n\r\n';
