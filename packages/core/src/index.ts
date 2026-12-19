@@ -17,3 +17,4 @@ export * from "./llm-adapter.js";
 export * from "./evaluate.js";
 export * from "./engine.js";
 export { normalizeSapIbpPlanningView, type SapIbpPlanningViewOptions } from "./sap-ibp.js";
+export { normalizeNetSuiteSavedSearch, type NetSuiteSavedSearchOptions } from "./netsuite.js";

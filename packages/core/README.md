@@ -45,6 +45,26 @@ The [synthetic sample](https://github.com/codercor/difftorule/blob/main/packages
 
 For Excel, pass `sheetRows` from a decoded worksheet in place of `csvText`. Store identifiers as text in Excel. A numeric cell with display-only zero padding has already lost those zeros when decoded. CSV detection accepts comma, semicolon or tab. Use the optional `delimiter` argument to specify one explicitly.
 
+## NetSuite saved-search CSV
+
+Use `normalizeNetSuiteSavedSearch` with the exact currency column names. It returns `TableData` and validates the width of every row, including totals.
+
+```ts
+import { normalizeNetSuiteSavedSearch } from "difftorule-core";
+
+const table = normalizeNetSuiteSavedSearch({
+  csvText: 'ID,Amount\n0007,"1,200.00"\nTotal,"1,200.00"',
+  cycleId: "search-1",
+  epistemicTag: "illustrative",
+  currencyColumns: ["Amount"],
+});
+// One row with ID "0007" and Amount "1200.00".
+```
+
+Selected columns use comma grouping and a decimal point. Removing grouping commas as text preserves signs, currency symbols, parentheses and trailing zeros. Other formats and unselected columns stay unchanged.
+
+Only consecutive footer rows at the end are removed. Each must have one `Total`, `Subtotal` or `Grand Total` label (case-insensitive, optional colon) outside the currency columns, at least one amount, and no other nonempty fields except amounts. If a real record can have this same shape, use `parseCsvTable` to keep it.
+
 ## Browser support
 
 `difftorule-core` imports no `node:*` APIs and runs in Node.js and browser workers.
