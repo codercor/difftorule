@@ -17,7 +17,7 @@ Requires Node.js `>=20.0.0` or any modern browser worker environment.
 - **Ambiguity resolution (`generateDistinguishingQuestion`):** Clusters surviving rules into equivalence groups and looks for a row where candidates disagree.
 - **Three-lane DAG execution (`executeNextCycle`):** Routes cells through `lane1_deterministic`, `lane2_ai_grounded`, and `lane3_human` with an independent `evaluatePermissionGate` (`ALLOW`, `REVIEW`, `BLOCK`).
 - **Deterministic note verifier:** Checks quoted text against the source, detects conflicting directives and checks nonempty quantity lists against totals. Empty lists skip the quantity check. See the [observed failure](https://github.com/codercor/difftorule/blob/main/docs/benchmark-report.md#three-arm-model-comparison).
-- **Restricted SQL export (`exportRestrictedSql`):** Compiles deterministic `lane1_deterministic` policies into ANSI/Postgres CTE SQL and rejects unsafe fallbacks.
+- **Restricted SQL export (`exportRestrictedSql`):** Compiles deterministic `lane1_deterministic` policies into ANSI/Postgres CTE SQL by default and rejects unsafe fallbacks. Pass `dialect: "snowflake"` to `exportRestrictedSql` to emit Snowflake day arithmetic (`DATEDIFF` and `DATEADD`).
 
 ## European CSV and SAP IBP planning views
 

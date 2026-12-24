@@ -9,7 +9,7 @@ export {
 } from "./ingest.js";
 export { alignTables } from "./align.js";
 export { diffAlignedPairs } from "./diff.js";
-export { exportRestrictedSql } from "./sql-export.js";
+export { exportRestrictedSql, type SqlDialect } from "./sql-export.js";
 export * from "./synthesize.js";
 export * from "./ambiguity.js";
 export * from "./lanes.js";

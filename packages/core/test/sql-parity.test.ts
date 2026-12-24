@@ -16,7 +16,7 @@ import {
 
 const col = parseColumnName;
 
-function adaptAnsiDatesForSqlite(sql: string): string {
+function adaptDatesForSqlite(sql: string): string {
   // Rewrite ANSI/Postgres date subtraction & addition emitted by sql-export into SQLite equivalents
   // while leaving all CASE, TRIM, UPPER, LOWER, SUBSTR, CAST(NUMERIC/DOUBLE), CTEs intact.
   const dateDiffPattern =
@@ -28,11 +28,22 @@ function adaptAnsiDatesForSqlite(sql: string): string {
 
   const dateOffsetPattern =
     /CAST\(\(CAST\(NULLIF\(TRIM\(CAST\(("[^"]+") AS VARCHAR\)\), ''\) AS DATE\) ([+-]) (\d+)\) AS DATE\)/g;
-  return withDiff.replace(
+  const withOffset = withDiff.replace(
     dateOffsetPattern,
     (_m, colIdent: string, sign: string, days: string) =>
       `date(${colIdent}, '${sign}${days} days')`,
   );
+  // Snowflake uses a different date-function spelling. Translate those exact
+  // expressions for the same credential-free SQLite parity harness.
+  const snowflakeDiffPattern =
+    /DATEDIFF\('day', CAST\(NULLIF\(TRIM\(CAST\(("[^"]+") AS VARCHAR\)\), ''\) AS DATE\), CAST\(NULLIF\(TRIM\(CAST\(("[^"]+") AS VARCHAR\)\), ''\) AS DATE\)\)/g;
+  const snowflakeOffsetPattern =
+    /DATEADD\('day', (-?\d+), CAST\(NULLIF\(TRIM\(CAST\(("[^"]+") AS VARCHAR\)\), ''\) AS DATE\)\)/g;
+  return withOffset
+    .replace(snowflakeDiffPattern, "CAST((julianday($2) - julianday($1)) AS INTEGER)")
+    .replace(snowflakeOffsetPattern, (_m, days: string, column: string) =>
+      `date(${column}, '${days} days')`,
+    );
 }
 
 function executeModelSqlOnTable(
@@ -54,7 +65,7 @@ function executeModelSqlOnTable(
       insertStmt.run(...values);
     }
 
-    const sqliteSql = adaptAnsiDatesForSqlite(modelSql);
+    const sqliteSql = adaptDatesForSqlite(modelSql);
     const selectStmt = db.prepare(sqliteSql);
     const rows = selectStmt.all();
     return rows.map((r) => {
@@ -112,7 +123,7 @@ function makePolicy(
   };
 }
 
-describe("restricted SQL export & evaluateExpr parity", () => {
+describe.each(["ansi", "snowflake"] as const)("restricted SQL export (%s) & evaluateExpr parity", (dialect) => {
   it("achieves 100% SQL execution parity on BPI-2019 golden rows", () => {
     const pack = FIXTURE_PACKS.bpi2019;
     const janRaw = parseCsvTable({
@@ -147,7 +158,7 @@ describe("restricted SQL export & evaluateExpr parity", () => {
       ],
     };
 
-    const exported = exportRestrictedSql({ recipe, sourceTableName: "bpi_raw" });
+    const exported = exportRestrictedSql({ recipe, dialect, sourceTableName: "bpi_raw" });
     expect(exported.entries).toHaveLength(1);
     expect(exported.entries[0]?.supported).toBe(true);
     expect(exported.modelSql).toContain("CASE WHEN");
@@ -223,11 +234,16 @@ describe("restricted SQL export & evaluateExpr parity", () => {
       ],
     };
 
-    const exported = exportRestrictedSql({ recipe });
+    const exported = exportRestrictedSql({ recipe, dialect });
     expect(exported.entries.every((e) => e.supported)).toBe(true);
     expect(exported.modelSql).toContain("WITH stage_0 AS");
     expect(exported.modelSql).toContain("stage_1 AS");
-    expect(exported.modelSql).toContain("DATEDIFF('day'");
+    const delaySql = exported.entries.find((entry) => entry.targetColumn === col("delay_days"))?.sqlExpression;
+    if (dialect === "snowflake") {
+      expect(delaySql).toContain("DATEDIFF('day',");
+    } else {
+      expect(delaySql).toContain(" AS DATE) - CAST(");
+    }
     expect(exported.modelSql).toContain("UPPER(TRIM(");
 
     const sqlRows = executeModelSqlOnTable(exported.modelSql, janRaw);
@@ -285,7 +301,7 @@ describe("restricted SQL export & evaluateExpr parity", () => {
       ],
     };
 
-    const exported = exportRestrictedSql({ recipe });
+    const exported = exportRestrictedSql({ recipe, dialect });
     expect(exported.entries.every((e) => e.supported)).toBe(true);
 
     const sqlRows = executeModelSqlOnTable(exported.modelSql, febRaw);
@@ -361,6 +377,16 @@ describe("restricted SQL export & evaluateExpr parity", () => {
           { dependencyOrder: 0, family: "date" },
         ),
         makePolicy(
+          "adjusted_date",
+          {
+            kind: "conditional",
+            predicate: { kind: "compare_num", column: col("qty"), op: ">", threshold: 10 },
+            thenExpr: { kind: "date_offset", sourceColumn: col("start_date"), offsetDays: -3 },
+            elseExpr: { kind: "date_offset", sourceColumn: col("start_date"), offsetDays: 2 },
+          },
+          { dependencyOrder: 0, family: "conditional" },
+        ),
+        makePolicy(
           "note_copy",
           {
             kind: "identity",
@@ -392,8 +418,17 @@ describe("restricted SQL export & evaluateExpr parity", () => {
       ],
     };
 
-    const exported = exportRestrictedSql({ recipe });
+    const exported = exportRestrictedSql({ recipe, dialect });
     expect(exported.entries.every((e) => e.supported)).toBe(true);
+    const dueDateSql = exported.entries.find((entry) => entry.targetColumn === col("due_date"))?.sqlExpression;
+    const adjustedDateSql = exported.entries.find((entry) => entry.targetColumn === col("adjusted_date"))?.sqlExpression;
+    if (dialect === "snowflake") {
+      expect(dueDateSql).toContain("DATEADD('day', 7,");
+      expect(adjustedDateSql).toContain("DATEADD('day', -3,");
+      expect(adjustedDateSql).toContain("DATEADD('day', 2,");
+    } else {
+      expect(dueDateSql).toContain(" AS DATE) + 7");
+    }
 
     const sqlRows = executeModelSqlOnTable(exported.modelSql, table);
     const evalRows = evaluateRecipeSequential(recipe, table);
@@ -406,6 +441,7 @@ describe("restricted SQL export & evaluateExpr parity", () => {
         6,
       );
       expect(String(sqlRows[i]?.["due_date"])).toBe(evalRows[i]?.["due_date"]);
+      expect(String(sqlRows[i]?.["adjusted_date"])).toBe(evalRows[i]?.["adjusted_date"]);
       expect(String(sqlRows[i]?.["note_copy"])).toBe(evalRows[i]?.["note_copy"]);
       expect(String(sqlRows[i]?.["note_status"])).toBe(evalRows[i]?.["note_status"]);
     }
@@ -476,7 +512,7 @@ describe("restricted SQL export & evaluateExpr parity", () => {
       ],
     };
 
-    const exported = exportRestrictedSql({ recipe });
+    const exported = exportRestrictedSql({ recipe, dialect });
     expect(exported.entries).toHaveLength(7);
 
     const byTarget = new Map<ColumnName, (typeof exported.entries)[number]>(
@@ -534,7 +570,7 @@ describe("restricted SQL export & evaluateExpr parity", () => {
       ],
     };
 
-    const exported = exportRestrictedSql({ recipe });
+    const exported = exportRestrictedSql({ recipe, dialect });
     expect(exported.entries.every((e) => !e.supported)).toBe(true);
     expect(exported.entries[0]?.unsupportedReason).toMatch(/Cyclic dependency/i);
   });
