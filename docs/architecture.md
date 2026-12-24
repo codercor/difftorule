@@ -108,7 +108,7 @@ An empty quantity list bypasses the sum check. A verified quote can still omit a
 
 ## Restricted SQL export parity
 
-`exportRestrictedSql` (`packages/core/src/sql-export.ts`) translates `FrozenRecipe` policies into deterministic ANSI/Postgres SQL queries chained through `stage_0`, `stage_1`, and subsequent CTEs matching topological dependency stages. Generated SQL headers include Snowflake equivalents for `DATEDIFF` and `DATEADD`.
+`exportRestrictedSql` (`packages/core/src/sql-export.ts`) translates `FrozenRecipe` policies into deterministic ANSI/Postgres SQL queries chained through `stage_0`, `stage_1`, and subsequent CTEs matching topological dependency stages. Pass `dialect: "snowflake"` to the core exporter to emit Snowflake `DATEDIFF` and `DATEADD` expressions for day arithmetic instead of the ANSI/Postgres date operators. Existing callers without this option retain the same output. The parity suite covers both modes using its SQLite date-syntax adaptation; these are offline equivalent-expression checks, not execution on a live Snowflake warehouse.
 
 To prevent silent semantic drift between TypeScript and SQL execution, the compiler rejects unsupported policies explicitly with `supported: false` and an `unsupportedReason`:
 
