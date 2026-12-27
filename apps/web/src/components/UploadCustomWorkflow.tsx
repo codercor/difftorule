@@ -5,6 +5,7 @@ import {
   type ParsedXlsxSheet,
   type UploadedSpreadsheet,
 } from "../utils/spreadsheet";
+import { uploadColumns, type ColumnSelection } from "../model/uploadColumns";
 import type { EngineWorkerClient } from "../worker/client";
 import type { ParsedScenarioBundle } from "../worker/protocol";
 
@@ -52,15 +53,26 @@ export function UploadCustomWorkflow({
   const [notes, setNotes] = useState<readonly EvidenceNote[]>([]);
   const [parseError, setParseError] = useState<string | null>(null);
 
-  const [keyColumns, setKeyColumns] = useState<string[]>([]);
-  const [targetColumns, setTargetColumns] = useState<string[]>([]);
-  const [predictorColumns, setPredictorColumns] = useState<string[]>([]);
+  const [selection, setSelection] = useState<ColumnSelection | null>(null);
+  const availableColumns = afterSlot?.table.columns ?? beforeSlot?.table.columns ?? [];
+  const { keyOptions, defaults } = uploadColumns(beforeSlot?.table.columns ?? [], availableColumns);
+  const current = selection ?? defaults;
+  const { keyColumns, targetColumns, predictorColumns } = current;
+
+  const loadBefore = (slot: LoadedSlotState): void => {
+    setBeforeSlot(slot);
+    setSelection(null);
+  };
+
+  const loadAfter = (slot: LoadedSlotState): void => {
+    setAfterSlot(slot);
+    setSelection(null);
+  };
 
   const parseSlot = async (
     file: File,
     cycleId: string,
     setter: (slot: LoadedSlotState) => void,
-    afterParse?: (table: TableData) => void,
   ): Promise<void> => {
     setParseError(null);
     try {
@@ -97,9 +109,6 @@ export function UploadCustomWorkflow({
         selectedSheetName,
         table,
       });
-      if (afterParse !== undefined) {
-        afterParse(table);
-      }
     } catch (err: unknown) {
       setParseError(err instanceof Error ? err.message : "Failed to parse spreadsheet.");
     }
@@ -110,7 +119,6 @@ export function UploadCustomWorkflow({
     sheetName: string,
     cycleId: string,
     setter: (next: LoadedSlotState) => void,
-    afterParse?: (table: TableData) => void,
   ): Promise<void> => {
     const sheet = getActiveSheet(slot.spreadsheet, sheetName);
     if (sheet === null) return;
@@ -126,39 +134,9 @@ export function UploadCustomWorkflow({
         selectedSheetName: sheet.name,
         table,
       });
-      if (afterParse !== undefined) {
-        afterParse(table);
-      }
     } catch (err: unknown) {
       setParseError(err instanceof Error ? err.message : "Failed to read selected sheet.");
     }
-  };
-
-  const suggestColumnDefaults = (beforeTable: TableData, afterTable: TableData | null): void => {
-    const cols = afterTable?.columns ?? beforeTable.columns;
-    if (cols.length === 0) return;
-
-    const firstCol = cols[0];
-    const nextKeys = firstCol !== undefined ? [String(firstCol)] : [];
-
-    const beforeSet = new Set<string>(beforeTable.columns);
-    const addedCols = cols.filter((c) => !beforeSet.has(c)).map(String);
-    const lastCol = cols[cols.length - 1];
-    const nextTargets =
-      addedCols.length > 0
-        ? addedCols.slice(0, INPUT_LIMITS.MAX_TARGET_COLUMNS)
-        : lastCol !== undefined && !nextKeys.includes(String(lastCol))
-          ? [String(lastCol)]
-          : [];
-
-    const nextPredictors = cols
-      .map(String)
-      .filter((c) => !nextKeys.includes(c) && !nextTargets.includes(c))
-      .slice(0, INPUT_LIMITS.MAX_PREDICTOR_COLUMNS);
-
-    setKeyColumns(nextKeys);
-    setTargetColumns(nextTargets);
-    setPredictorColumns(nextPredictors);
   };
 
   const handleNotesUpload = async (file: File): Promise<void> => {
@@ -172,12 +150,6 @@ export function UploadCustomWorkflow({
       setParseError(err instanceof Error ? err.message : "Failed to parse notes CSV.");
     }
   };
-
-  const availableColumns = useMemo(() => {
-    if (afterSlot !== null) return afterSlot.table.columns.map(String);
-    if (beforeSlot !== null) return beforeSlot.table.columns.map(String);
-    return [];
-  }, [afterSlot, beforeSlot]);
 
   const toggleColumn = (
     col: string,
@@ -199,6 +171,9 @@ export function UploadCustomWorkflow({
     if (beforeSlot === null || afterSlot === null) {
       return "Choose the original and edited files to begin.";
     }
+    if (keyOptions.length === 0) {
+      return "The original and edited files need a matching column name to align rows.";
+    }
     if (keyColumns.length === 0) {
       return "Select one to three key columns.";
     }
@@ -213,7 +188,7 @@ export function UploadCustomWorkflow({
       return `Column "${overlap}" cannot be both a Key and a Target.`;
     }
     return null;
-  }, [afterSlot, beforeSlot, keyColumns, predictorColumns.length, targetColumns]);
+  }, [afterSlot, beforeSlot, keyColumns, keyOptions.length, predictorColumns.length, targetColumns]);
 
   const handleDropFile = (
     event: DragEvent<HTMLDivElement>,
@@ -278,9 +253,7 @@ export function UploadCustomWorkflow({
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) =>
               handleDropFile(e, (file) => {
-                void parseSlot(file, "custom-train-1", setBeforeSlot, (t) =>
-                  suggestColumnDefaults(t, afterSlot?.table ?? null),
-                );
+                void parseSlot(file, "custom-train-1", loadBefore);
               })
             }
           >
@@ -291,9 +264,7 @@ export function UploadCustomWorkflow({
               onChange={(e) => {
                 const file = e.target.files?.[0];
                 if (file !== undefined) {
-                  void parseSlot(file, "custom-train-1", setBeforeSlot, (t) =>
-                    suggestColumnDefaults(t, afterSlot?.table ?? null),
-                  );
+                  void parseSlot(file, "custom-train-1", loadBefore);
                 }
               }}
             />
@@ -318,8 +289,7 @@ export function UploadCustomWorkflow({
                             beforeSlot,
                             e.target.value,
                             "custom-train-1",
-                            setBeforeSlot,
-                            (t) => suggestColumnDefaults(t, afterSlot?.table ?? null),
+                            loadBefore,
                           );
                         }}
                       >
@@ -340,9 +310,7 @@ export function UploadCustomWorkflow({
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) =>
               handleDropFile(e, (file) => {
-                void parseSlot(file, "custom-train-1", setAfterSlot, (t) => {
-                  if (beforeSlot !== null) suggestColumnDefaults(beforeSlot.table, t);
-                });
+                void parseSlot(file, "custom-train-1", loadAfter);
               })
             }
           >
@@ -353,9 +321,7 @@ export function UploadCustomWorkflow({
               onChange={(e) => {
                 const file = e.target.files?.[0];
                 if (file !== undefined) {
-                  void parseSlot(file, "custom-train-1", setAfterSlot, (t) => {
-                    if (beforeSlot !== null) suggestColumnDefaults(beforeSlot.table, t);
-                  });
+                  void parseSlot(file, "custom-train-1", loadAfter);
                 }
               }}
             />
@@ -380,10 +346,7 @@ export function UploadCustomWorkflow({
                             afterSlot,
                             e.target.value,
                             "custom-train-1",
-                            setAfterSlot,
-                            (t) => {
-                              if (beforeSlot !== null) suggestColumnDefaults(beforeSlot.table, t);
-                            },
+                            loadAfter,
                           );
                         }}
                       >
@@ -498,7 +461,7 @@ export function UploadCustomWorkflow({
                 Key columns ({keyColumns.length}/{INPUT_LIMITS.MAX_KEY_COLUMNS})
               </div>
               <div className="wb-chip-grid">
-                {availableColumns.map((col) => {
+                {keyOptions.map((col) => {
                   const selected = keyColumns.includes(col);
                   return (
                     <button
@@ -510,10 +473,11 @@ export function UploadCustomWorkflow({
                           col,
                           keyColumns,
                           INPUT_LIMITS.MAX_KEY_COLUMNS,
-                          (next) => {
-                            setKeyColumns(next);
-                            setTargetColumns((prev) => prev.filter((t) => !next.includes(t)));
-                          },
+                          (next) => setSelection({
+                            ...current,
+                            keyColumns: next,
+                            targetColumns: targetColumns.filter((t) => !next.includes(t)),
+                          }),
                         );
                       }}
                     >
@@ -543,7 +507,7 @@ export function UploadCustomWorkflow({
                           col,
                           targetColumns,
                           INPUT_LIMITS.MAX_TARGET_COLUMNS,
-                          setTargetColumns,
+                          (next) => setSelection({ ...current, targetColumns: next }),
                           keyColumns,
                         )
                       }
@@ -572,7 +536,7 @@ export function UploadCustomWorkflow({
                           col,
                           predictorColumns,
                           INPUT_LIMITS.MAX_PREDICTOR_COLUMNS,
-                          setPredictorColumns,
+                          (next) => setSelection({ ...current, predictorColumns: next }),
                         )
                       }
                     >
